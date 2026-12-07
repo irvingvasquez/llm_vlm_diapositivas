@@ -2,7 +2,7 @@
 
 Diapositivas del curso **LLMs & VLMs** (modelos de lenguaje y de visión-lenguaje), impartido en el Instituto Politécnico Nacional (ESCOM / CIDETEC).
 
-El curso recorre cómo se construye un modelo de lenguaje: del panorama de la IA generativa al preprocesamiento del texto, los embeddings, el mecanismo de atención, la implementación de un GPT, su preentrenamiento, los modelos de visión-lenguaje, sus codificadores de visión y la generación aumentada por recuperación.
+El curso recorre cómo se construye un modelo de lenguaje: del panorama de la IA generativa al preprocesamiento del texto, los embeddings, el mecanismo de atención, la implementación de un GPT, su preentrenamiento, los modelos de visión-lenguaje, sus codificadores de visión, el ajuste fino y la generación aumentada por recuperación.
 
 | | |
 |---|---|
@@ -23,6 +23,7 @@ llm_vlm_diapositivas/
 ├── 05_Pretraining/         # Preentrenamiento con datos no etiquetados
 ├── 06_VLMs/                # Modelos de visión-lenguaje
 ├── 07_vision_encoders/     # Codificadores de visión para VLMs
+├── 08_fine_tuning/         # Ajuste fino de VLMs
 ├── 09_RAG/                 # Generación aumentada por recuperación
 └── README.md
 ```
@@ -42,6 +43,7 @@ Cada fila enlaza al PDF de la presentación.
 | 05 | Preentrenamiento con datos no etiquetados | [`05_Pretraining`](05_Pretraining) | [PDF](05_Pretraining/dl_pretraining.pdf) |
 | 06 | Modelos de visión-lenguaje | [`06_VLMs`](06_VLMs) | [vlms_en (English)](06_VLMs/vlms_en.pdf) |
 | 07 | Codificadores de visión para VLMs | [`07_vision_encoders`](07_vision_encoders) | [PDF](07_vision_encoders/codificadores_vision.pdf) |
+| 08 | Ajuste fino de VLMs | [`08_fine_tuning`](08_fine_tuning) | [PDF](08_fine_tuning/finetuning_vlms.pdf) |
 | 09 | Generación aumentada por recuperación | [`09_RAG`](09_RAG) | [PDF](09_RAG/rag_posgrado.pdf) |
 
 ### Qué cubre cada lección
@@ -59,6 +61,8 @@ Cada fila enlaza al PDF de la presentación.
 **06. Modelos de visión-lenguaje.** Qué es un VLM, su arquitectura y entrenamiento, modelos representativos, evaluación, aplicaciones y riesgos. El listado enlaza la versión en inglés, [`vlms_en`](06_VLMs/vlms_en.pdf).
 
 **07. Codificadores de visión.** El encoder dentro de un VLM, la evolución por eras de la arquitectura, Vision Transformer, CLIP y su pérdida contrastiva, qué encoder y qué capa usar (COMM: CLIP y DINOv2), el costo de la resolución, FasterViT y FastVLM / FastViTHD.
+
+**08. Ajuste fino de VLMs.** Cuándo ajustar un modelo, el costo del ajuste completo, LoRA y QLoRA, qué congelar en un VLM, datos, olvido catastrófico y evaluación.
 
 **09. Generación aumentada por recuperación.** Formulación de RAG, el pipeline de ingesta y fragmentación, recuperación dispersa, densa e híbrida, re-ranking, aumento del prompt, variantes avanzadas (consultas, GraphRAG, RAG multimodal) y evaluación por componentes.
 

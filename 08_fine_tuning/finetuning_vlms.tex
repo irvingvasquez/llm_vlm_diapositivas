@@ -1,0 +1,752 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usetheme{metropolis}
+\metroset{sectionpage=none}   % sin portadillas de sección (mantiene ~30 diapositivas)
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,multirow,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+
+% ---------- Paleta ----------
+\definecolor{cVis}{HTML}{1F77B4}   % visión
+\definecolor{cTxt}{HTML}{D62728}   % texto
+\definecolor{cProj}{HTML}{2CA02C}  % proyector
+\definecolor{cLLM}{HTML}{9467BD}   % LLM
+\definecolor{cConv}{HTML}{FF7F0E}  % convolución
+\definecolor{cAtt}{HTML}{17BECF}   % atención
+\definecolor{cGray}{HTML}{7F7F7F}
+\setbeamercolor{alerted text}{fg=cTxt}
+
+% Alias usados en las figuras de esta clase
+\colorlet{azul}{cVis}
+\colorlet{naranja}{cConv}
+\colorlet{verde}{cProj}
+\colorlet{rojo}{cTxt}
+
+% ---------- Español sin babel ----------
+\renewcommand{\figurename}{Figura}
+\renewcommand{\tablename}{Tabla}
+\newcommand{\ie}{i.\,e.}
+\newcommand{\eg}{p.\,ej.}
+
+% ---------- Código ----------
+\lstset{
+  language=Python, basicstyle=\ttfamily\scriptsize, keywordstyle=\color{cVis}\bfseries,
+  commentstyle=\color{cGray}\itshape, stringstyle=\color{cTxt}, showstringspaces=false,
+  frame=single, rulecolor=\color{black!20}, backgroundcolor=\color{black!3},
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ñ}{{\~n}}1
+}
+
+% ---------- Recuadros ----------
+\newcommand{\refbox}[1]{\begin{flushright}\vspace{-2mm}{\scriptsize\color{cGray}#1}\end{flushright}}
+
+% ---------- Utilidades de esta clase ----------
+\DeclareMathOperator*{\argmax}{arg\,max}
+\DeclareMathOperator*{\topk}{top\text{-}k}
+\tikzset{
+  caja/.style={draw=azul, fill=azul!8, rounded corners=3pt, minimum height=8mm,
+               minimum width=20mm, align=center, font=\scriptsize},
+  cajaN/.style={caja, draw=naranja, fill=naranja!12},
+  cajaV/.style={caja, draw=verde, fill=verde!10},
+  db/.style={cylinder, shape border rotate=90, aspect=0.25, draw=azul,
+             fill=azul!15, minimum height=11mm, minimum width=14mm, align=center, font=\scriptsize},
+  flecha/.style={-{Stealth[length=2.2mm]}, thick, draw=azul!80},
+}
+
+\tikzset{
+  cajaVis/.style={caja, draw=cVis, fill=cVis!10},
+  cajaProj/.style={caja, draw=cProj, fill=cProj!12},
+  cajaLLM/.style={caja, draw=cLLM, fill=cLLM!12},
+  cajaTxt/.style={caja, draw=cTxt, fill=cTxt!8},
+  congelado/.style={dashed, fill=black!4},
+}
+
+\title{LLMs \& VLMs course}
+\subtitle{\emph{Fine-tuning} de VLMs: de ajuste completo a LoRA y QLoRA}
+\author{Juan Irving Vasquez}
+\date{\today}
+\institute{Instituto Politécnico Nacional (IPN)}
+\titlegraphic{\includegraphics[height=1.2cm]{ipn-cidetec.png}\hspace{0.1cm}\includegraphics[height=1.2cm]{escudoESCOM}}
+
+\begin{document}
+
+\maketitle
+
+% ---------------------------------------------------------------
+\begin{frame}{Objetivos de la sesión}
+Al terminar la clase, el estudiante podrá:
+\begin{enumerate}
+  \item Decidir \alert{cuándo} conviene ajustar un VLM y \alert{qué módulos} ajustar (codificador, proyector, LLM).
+  \item Estimar el \alert{costo en memoria} del ajuste completo y justificar los métodos eficientes (PEFT).
+  \item Derivar y explicar \alert{LoRA}, sus hiperparámetros y su fusión con los pesos base.
+  \item Explicar \alert{QLoRA} y variantes recientes (DoRA, rsLoRA, LoRA+, PiSSA).
+  \item Preparar datos de \emph{visual instruction tuning} con el \alert{enmascaramiento} correcto de la pérdida.
+  \item Implementar un ajuste con \texttt{transformers} + \texttt{peft} y evaluarlo sin olvidar el \alert{olvido catastrófico}.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Agenda}
+\setbeamertemplate{section in toc}[sections numbered]
+\begin{columns}[T]
+\column{0.45\textwidth}\tableofcontents[sections={1-4}]
+\column{0.45\textwidth}\tableofcontents[sections={5-8}]
+\end{columns}
+\end{frame}
+
+% ===============================================================
+\section{Motivación}
+% ===============================================================
+
+\begin{frame}{¿Por qué ajustar un VLM?}
+Los VLM preentrenados son buenos generalistas, pero fallan en:
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{itemize}\small
+  \item \textbf{Dominios especializados}: imágenes médicas, satelitales, industriales, microscopía.
+  \item \textbf{Documentos locales}: formularios, facturas o actas en español con formato propio.
+  \item \textbf{Tareas nuevas}: conteo, \emph{grounding} con coordenadas, clasificación fina.
+\end{itemize}
+\column{0.5\textwidth}
+\begin{itemize}\small
+  \item \textbf{Formato de salida}: JSON estricto, reportes estructurados.
+  \item \textbf{Estilo y política}: tono, abstención, idioma.
+  \item \textbf{Costo}: un modelo pequeño ajustado puede igualar a uno grande genérico en una tarea acotada.
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\begin{alertblock}{Antes de ajustar}
+\small Pruebe primero \emph{prompting}, ejemplos en contexto y RAG. Ajuste cuando el problema sea de \alert{percepción}, \alert{formato} o \alert{habilidad}, no de \emph{conocimiento} cambiante.
+\end{alertblock}
+\end{frame}
+
+\begin{frame}{Recordatorio: anatomía de un VLM}
+\centering
+\resizebox{0.95\textwidth}{!}{%
+\begin{tikzpicture}[node distance=6mm and 9mm]
+  \node[caja, minimum width=16mm] (img) {Imagen\\$H\times W$};
+  \node[cajaVis, right=of img, minimum width=26mm, minimum height=14mm] (enc) {\textbf{Codificador}\\\textbf{de visión}\\(ViT, SigLIP)};
+  \node[cajaProj, right=of enc, minimum width=22mm, minimum height=14mm] (proj) {\textbf{Proyector}\\(MLP, Q-Former)};
+  \node[cajaLLM, right=14mm of proj, minimum width=30mm, minimum height=20mm] (llm) {\textbf{LLM}\\(decodificador)};
+  \node[cajaTxt, below=10mm of proj, minimum width=22mm] (txt) {Texto / instrucción\\(embeddings)};
+  \node[caja, right=of llm, minimum width=18mm] (out) {Respuesta\\$y_1,\dots,y_T$};
+  \draw[flecha] (img) -- (enc);
+  \draw[flecha] (enc) -- node[above, font=\tiny]{parches} (proj);
+  \draw[flecha] (proj) -- node[above, font=\tiny]{tokens visuales} (llm);
+  \draw[flecha] (txt) -| (llm);
+  \draw[flecha] (llm) -- (out);
+  \node[below=1mm of enc, font=\tiny, text=cGray] {$\sim$0.3--0.6\,B params};
+  \node[above=1mm of proj, font=\tiny, text=cGray] {$\sim$10--50\,M};
+  \node[below=1mm of llm, font=\tiny, text=cGray] {1--70\,B params};
+\end{tikzpicture}}
+\vspace{3mm}
+\begin{itemize}\small
+  \item Cada bloque puede estar \alert{congelado}, \alert{ajustado por completo} o \alert{ajustado con PEFT}.
+  \item Número de tokens visuales: $N_v = \frac{H}{p}\cdot\frac{W}{p}$; p.\,ej.\ $336/14 = 24 \Rightarrow 576$ tokens por imagen (LLaVA-1.5).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{El espectro de adaptación}
+\centering
+\resizebox{0.97\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize]
+  \fill[cProj!20, rounded corners] (0,0) rectangle (7.5,0.6);
+  \fill[cTxt!20, rounded corners] (7.5,0) rectangle (15,0.6);
+  \fill[cConv!20] (6.5,0) rectangle (8.5,0.6);
+  \node[font=\scriptsize\bfseries] at (1.0,0.3) {barato};
+  \node[font=\scriptsize\bfseries] at (14.0,0.3) {caro};
+  \draw[thick, cVis] (1.3,0.6) -- (1.3,0.9);
+  \node[align=center, anchor=south, font=\scriptsize\bfseries] at (1.3,0.95) {Prompting};
+  \node[anchor=north, align=center, text=cGray] at (1.3,-0.1) {0 params};
+  \draw[thick, cVis] (3.8,0.6) -- (3.8,0.9);
+  \node[align=center, anchor=south, font=\scriptsize\bfseries] at (3.8,0.95) {Ejemplos en\\contexto};
+  \node[anchor=north, align=center, text=cGray] at (3.8,-0.1) {0 params};
+  \draw[thick, cVis] (6.3,0.6) -- (6.3,0.9);
+  \node[align=center, anchor=south, font=\scriptsize\bfseries] at (6.3,0.95) {RAG};
+  \node[anchor=north, align=center, text=cGray] at (6.3,-0.1) {0 params};
+  \draw[thick, cVis] (8.8,0.6) -- (8.8,0.9);
+  \node[align=center, anchor=south, font=\scriptsize\bfseries] at (8.8,0.95) {PEFT\\(LoRA, QLoRA)};
+  \node[anchor=north, align=center, text=cGray] at (8.8,-0.1) {0.1--2\,\%};
+  \draw[thick, cVis] (11.3,0.6) -- (11.3,0.9);
+  \node[align=center, anchor=south, font=\scriptsize\bfseries] at (11.3,0.95) {Ajuste\\completo};
+  \node[anchor=north, align=center, text=cGray] at (11.3,-0.1) {100\,\%};
+  \draw[thick, cVis] (13.8,0.6) -- (13.8,0.9);
+  \node[align=center, anchor=south, font=\scriptsize\bfseries] at (13.8,0.95) {Preentrenamiento\\continuo};
+  \node[anchor=north, align=center, text=cGray] at (13.8,-0.1) {100\,\% + datos};
+\end{tikzpicture}}
+\vspace{4mm}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small \textbf{A la izquierda}: no cambian los pesos; fácil de iterar; limitado por lo que el modelo ya sabe \emph{ver}.
+\column{0.5\textwidth}
+\small \textbf{A la derecha}: cambia la capacidad del modelo; requiere datos, GPU y cuidado con el olvido.
+\end{columns}
+\end{frame}
+
+% ===============================================================
+\section{Fundamentos del ajuste}
+% ===============================================================
+
+\begin{frame}{Etapas de entrenamiento de un VLM (ej.\ LLaVA)}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{block}{Etapa 1: alineación}
+\small
+\begin{itemize}
+  \item Datos: pares imagen–\emph{caption} ($\sim$0.5\,M).
+  \item Se entrena \alert{sólo el proyector}; codificador y LLM congelados.
+  \item Objetivo: que los tokens visuales “hablen el idioma” del LLM.
+\end{itemize}
+\end{block}
+\column{0.5\textwidth}
+\begin{block}{Etapa 2: \emph{visual instruction tuning}}
+\small
+\begin{itemize}
+  \item Datos: conversaciones con imágenes ($\sim$0.6\,M en LLaVA-1.5).
+  \item Se entrenan \alert{proyector + LLM}; codificador congelado.
+  \item Objetivo: seguir instrucciones multimodales.
+\end{itemize}
+\end{block}
+\end{columns}
+\vspace{3mm}
+\begin{exampleblock}{Nuestro caso: etapa 3}
+\small Partimos de un modelo ya instruido (Qwen2-VL, LLaVA, Idefics, PaliGemma, \ldots) y lo \alert{especializamos} con pocos datos de nuestra tarea. Aquí es donde PEFT brilla.
+\end{exampleblock}
+\end{frame}
+
+\begin{frame}{Objetivo de entrenamiento y formato de datos}
+Ejemplo de conversación con plantilla de chat:
+\begin{center}
+\scriptsize
+\colorbox{black!5}{\parbox{0.9\textwidth}{\ttfamily
+\textcolor{cGray}{<|user|>} \textcolor{cVis}{<image>}\,\textcolor{cGray}{¿Qué hallazgo muestra este ultrasonido?}\textcolor{cGray}{<|end|>}\\
+\textcolor{cGray}{<|assistant|>} \textcolor{cTxt}{Nódulo hipoecoico de 12 mm con bordes irregulares.}\textcolor{cGray}{<|end|>}}}
+\end{center}
+Pérdida de \alert{máxima verosimilitud} sólo sobre los tokens de la respuesta:
+\[
+\mathcal{L}(\theta) = -\sum_{t \in \mathcal{A}} \log p_\theta\big(y_t \mid \mathbf{v},\, x,\, y_{<t}\big),
+\qquad \mathbf{v} = \mathrm{Proj}\big(\mathrm{Enc}(I)\big)
+\]
+\begin{itemize}\small
+  \item $\mathcal{A}$: posiciones del asistente. Los tokens de \textcolor{cGray}{instrucción} y de \textcolor{cVis}{imagen} se \alert{enmascaran} (\texttt{label = -100}).
+  \item Usar \alert{exactamente} la plantilla de chat del modelo base; un desajuste degrada mucho el resultado.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{¿Cuánta memoria cuesta el ajuste completo?}
+Con precisión mixta y Adam, por parámetro:
+\begin{center}
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Componente & Bytes/parámetro \\
+\midrule
+Pesos (bf16) & 2 \\
+Gradientes (bf16) & 2 \\
+Copia maestra fp32 & 4 \\
+Adam: momentos $m$ y $v$ (fp32) & 8 \\
+\midrule
+\textbf{Total (sin activaciones)} & \textbf{16} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item VLM de 7\,B: $7\times10^9 \times 16 \approx$ \alert{112\,GB}.
+  \item Más activaciones: crecen con el \emph{batch} y con los $\sim$576--2\,000+ tokens visuales por imagen.
+\end{itemize}
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Requiere varias GPU de 80\,GB y \emph{sharding} (ZeRO/FSDP).
+  \item Un \emph{checkpoint} completo por tarea: 14\,GB cada uno.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{¿Qué congelar?}
+\centering
+\small
+\begin{tabular}{@{}p{3.6cm}p{1.6cm}p{1.6cm}p{1.6cm}p{4.4cm}@{}}
+\toprule
+Estrategia & Codificador & Proyector & LLM & Cuándo usarla \\
+\midrule
+Sólo proyector & \textcolor{cGray}{congelado} & \textcolor{cProj}{completo} & \textcolor{cGray}{congelado} & Alinear un codificador nuevo \\
+LLM con LoRA & \textcolor{cGray}{congelado} & \textcolor{cProj}{completo} & \textcolor{cLLM}{LoRA} & \alert{Opción por defecto}: formato, tarea, idioma \\
+LLM + visión con LoRA & \textcolor{cVis}{LoRA} & \textcolor{cProj}{completo} & \textcolor{cLLM}{LoRA} & Cambio de dominio visual (médico, satelital) \\
+Ajuste completo & \textcolor{cVis}{completo} & \textcolor{cProj}{completo} & \textcolor{cLLM}{completo} & Muchos datos y cómputo \\
+\bottomrule
+\end{tabular}
+\vspace{4mm}
+\begin{alertblock}{Regla práctica}
+\small Si el modelo \emph{ve} bien pero \emph{responde} mal $\rightarrow$ ajuste el LLM.\quad Si \emph{no ve} lo relevante $\rightarrow$ considere también el codificador (y la resolución).
+\end{alertblock}
+\end{frame}
+
+% ===============================================================
+\section{PEFT y LoRA}
+% ===============================================================
+
+\begin{frame}{Ajuste eficiente en parámetros (PEFT): taxonomía}
+\centering
+\small
+\begin{tabular}{@{}p{2.6cm}p{3.4cm}p{5.2cm}p{2.4cm}@{}}
+\toprule
+Familia & Método & Idea & Latencia extra \\
+\midrule
+\multirow{2}{*}{Aditivos} & Adapters (Houlsby, 2019) & Pequeños MLP \emph{bottleneck} insertados en cada bloque & Sí \\
+ & Prefix / prompt tuning & Vectores aprendibles antepuestos a claves/valores o a la entrada & Sí (contexto) \\
+\midrule
+\multirow{2}{*}{Selectivos} & BitFit & Ajustar sólo los sesgos & No \\
+ & IA$^3$ & Reescalar activaciones con vectores aprendidos & Mínima \\
+\midrule
+Reparametrización & \alert{LoRA} y variantes & Actualización de \alert{bajo rango} $\Delta W = BA$ & \alert{No} (fusionable) \\
+\bottomrule
+\end{tabular}
+\vspace{3mm}
+\begin{itemize}\small
+  \item Todos congelan el modelo base y entrenan $<$\,1--2\,\% de parámetros.
+  \item LoRA domina en la práctica: buen desempeño, simple y sin costo en inferencia.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{LoRA: Low-Rank Adaptation (Hu et al., 2022)}
+\begin{columns}[c]
+\column{0.42\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \node[caja, minimum width=14mm] (x) at (0,0) {$\mathbf{x}\in\mathbb{R}^k$};
+  \node[caja, draw=cGray, fill=black!5, dashed, minimum width=20mm, minimum height=17mm] (W) at (-1.5,1.9) {$W_0$\\$d\times k$\\congelado};
+  \node[cajaN, minimum width=14mm, minimum height=7mm] (A) at (1.5,1.3) {$A$\quad $r\times k$};
+  \node[cajaN, minimum width=14mm, minimum height=7mm] (B) at (1.5,2.5) {$B$\quad $d\times r$};
+  \node[draw, circle, inner sep=1pt, thick] (sum) at (0,3.6) {$+$};
+  \node[caja, minimum width=14mm] (h) at (0,4.5) {$\mathbf{h}\in\mathbb{R}^d$};
+  \draw[flecha] (x) -- (W.south);
+  \draw[flecha] (x) -- (A.south);
+  \draw[flecha] (A) -- (B);
+  \draw[flecha] (W.north) -- (sum);
+  \draw[flecha] (B.north) -- node[right, font=\tiny]{$\cdot\frac{\alpha}{r}$} (sum);
+  \draw[flecha] (sum) -- (h);
+  \node[font=\tiny, text=cConv, rotate=90] at (2.55,1.9) {entrenable};
+\end{tikzpicture}
+\column{0.56\textwidth}
+\textbf{Hipótesis:} la actualización necesaria tiene \alert{rango intrínseco bajo} (Aghajanyan et al., 2021).
+\[
+\mathbf{h} = W_0\mathbf{x} + \Delta W\mathbf{x} = W_0\mathbf{x} + \frac{\alpha}{r}\,B A\,\mathbf{x}
+\]
+\small
+\begin{itemize}
+  \item $B\in\mathbb{R}^{d\times r}$, $A\in\mathbb{R}^{r\times k}$, con $r \ll \min(d,k)$.
+  \item Inicialización: $A\sim\mathcal{N}(0,\sigma^2)$, $B = 0$ $\Rightarrow$ $\Delta W = 0$ al inicio: el modelo arranca \alert{idéntico} al base.
+  \item Sólo $A$ y $B$ reciben gradiente: sin gradientes ni estados de Adam para $W_0$.
+  \item $\alpha$ escala la actualización y desacopla la tasa de aprendizaje de $r$.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{LoRA: cuántos parámetros y dónde aplicarlo}
+\begin{columns}[T]
+\column{0.48\textwidth}
+\textbf{Conteo por matriz}
+\[
+\#\theta_{\text{LoRA}} = r\,(d + k) \quad\text{vs.}\quad d\,k
+\]
+\small Ejemplo: $d = k = 4096$, $r = 16$:
+\[
+16\cdot 8192 = 131\,072 \;\;\text{vs.}\;\; 16.8\,\text{M} \;\;\Rightarrow\;\; \mathbf{0.78\,\%}
+\]
+\small Aplicado a todas las proyecciones de un LLM de 7\,B: $\sim$40\,M parámetros ($\approx$\,0.6\,\%). El adaptador pesa \alert{decenas de MB}.
+\column{0.5\textwidth}
+\textbf{¿En qué capas?}
+\small
+\begin{itemize}
+  \item Atención: \texttt{q\_proj}, \texttt{k\_proj}, \texttt{v\_proj}, \texttt{o\_proj}.
+  \item MLP: \texttt{gate\_proj}, \texttt{up\_proj}, \texttt{down\_proj}.
+  \item Evidencia empírica: aplicar LoRA a \alert{todas las capas lineales} (incluido el MLP) suele superar a sólo $q,v$.
+  \item En VLMs: proyector \alert{completo} (es pequeño) y codificador congelado o con LoRA de rango bajo.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Fusión y múltiples adaptadores}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Fusión (\emph{merge})}
+\[
+W' = W_0 + \tfrac{\alpha}{r}\,BA
+\]
+\small
+\begin{itemize}
+  \item Tras entrenar, se suma a los pesos: \alert{cero latencia} extra en inferencia.
+  \item Si el base se cargó cuantizado (QLoRA), fusione sobre el modelo en bf16, no sobre los pesos de 4 bits.
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Adaptadores intercambiables}
+\small
+\begin{itemize}
+  \item Un modelo base en memoria + muchos adaptadores pequeños (uno por cliente o tarea).
+  \item Servidores como vLLM permiten servir varios LoRA sobre el mismo base en un lote.
+  \item Combinación de adaptadores: suma ponderada de $\Delta W_i$ (con cuidado: pueden interferir).
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \node[cajaLLM, minimum width=28mm, minimum height=16mm] (base) at (0,0) {VLM base\\(14\,GB)};
+  \node[cajaN, minimum width=26mm, minimum height=5mm] (a1) at (4.2,0.6) {LoRA médico};
+  \node[cajaN, minimum width=26mm, minimum height=5mm] (a2) at (4.2,0) {LoRA documentos};
+  \node[cajaN, minimum width=26mm, minimum height=5mm] (a3) at (4.2,-0.6) {LoRA satelital};
+  \foreach \a in {a1,a2,a3} \draw[flecha] (base.east) -- (\a.west);
+  \node[text=cGray, anchor=west] at (5.6,0) {$\sim$\,50\,MB c/u};
+\end{tikzpicture}
+\end{frame}
+
+\begin{frame}{QLoRA (Dettmers et al., 2023)}
+LoRA sobre un modelo base \alert{cuantizado a 4 bits}; los adaptadores se entrenan en bf16.
+\begin{columns}[T]
+\column{0.55\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{NF4 (NormalFloat4)}: 16 niveles elegidos según cuantiles de una $\mathcal{N}(0,1)$; óptimo para pesos con distribución normal.
+  \item \textbf{Cuantización por bloques} (64 pesos) con una constante de escala por bloque.
+  \item \textbf{Doble cuantización}: cuantiza también las constantes de escala ($\approx$\,0.37 bits/param ahorrados).
+  \item \textbf{Optimizadores paginados}: evitan errores de memoria en picos.
+\end{itemize}
+\[
+\mathbf{h} = \mathrm{dequant}(W_0^{\text{NF4}})\,\mathbf{x} + \tfrac{\alpha}{r}BA\,\mathbf{x}
+\]
+\column{0.42\textwidth}
+\centering
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+VLM de 7\,B & Memoria aprox. \\
+\midrule
+Ajuste completo & $>$\,112\,GB \\
+LoRA (base bf16) & $\sim$\,16--20\,GB \\
+QLoRA (base NF4) & $\sim$\,6--10\,GB \\
+\bottomrule
+\end{tabular}
+\\[2mm]
+{\scriptsize\color{cGray}Incluye activaciones típicas; varía con resolución y \emph{batch}.}
+\\[2mm]
+\small El artículo original ajustó un modelo de 65\,B en \alert{una GPU de 48\,GB}.
+\end{columns}
+\end{frame}
+
+\begin{frame}{Variantes recientes de LoRA}
+\centering
+\small
+\begin{tabular}{@{}p{2.3cm}p{8.0cm}p{3.6cm}@{}}
+\toprule
+Método & Idea clave & Efecto \\
+\midrule
+\textbf{rsLoRA} & Escala $\frac{\alpha}{\sqrt{r}}$ en lugar de $\frac{\alpha}{r}$ & Rangos altos dejan de “apagarse” \\
+\textbf{LoRA+} & Tasa de aprendizaje mayor para $B$ que para $A$ ($\eta_B = \lambda\,\eta_A$) & Convergencia más rápida \\
+\textbf{DoRA} & Descompone en magnitud y dirección: $W' = \mathbf{m}\,\frac{W_0 + BA}{\lVert W_0 + BA\rVert_c}$ & Más cercano al ajuste completo \\
+\textbf{PiSSA} & Inicializa $A,B$ con las componentes principales (SVD) de $W_0$ & Converge más rápido \\
+\textbf{VeRA} & Matrices aleatorias compartidas y congeladas; sólo se aprenden vectores de escala & 10$\times$ menos parámetros \\
+\bottomrule
+\end{tabular}
+\vspace{4mm}
+\begin{alertblock}{En la práctica}
+\small Todas están en la biblioteca \texttt{peft} con una bandera (\texttt{use\_dora=True}, \texttt{use\_rslora=True}, \ldots). Empiece con LoRA estándar y compare en su conjunto de validación.
+\end{alertblock}
+\end{frame}
+
+% ===============================================================
+\section{Particularidades de los VLMs}
+% ===============================================================
+
+\begin{frame}{Resolución, tokens visuales y memoria}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Las activaciones crecen con la longitud de secuencia: $L = N_v + N_{\text{texto}}$.
+  \item Resolución dinámica (AnyRes, Qwen2-VL): una página A4 puede producir \alert{miles} de tokens visuales.
+  \item Para documentos y detalles finos, la resolución importa más que el rango de LoRA.
+\end{itemize}
+\column{0.48\textwidth}
+\textbf{Palancas de memoria}
+\small
+\begin{itemize}
+  \item Limitar píxeles máximos por imagen (\texttt{max\_pixels}).
+  \item \emph{Gradient checkpointing}: recalcula activaciones (+\,$\sim$30\,\% tiempo).
+  \item \emph{Batch} pequeño + acumulación de gradientes.
+  \item FlashAttention y bf16.
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\[
+\text{Memoria} \approx \underbrace{M_{\text{pesos}}}_{\text{QLoRA}\downarrow} + \underbrace{M_{\text{optim}}}_{\text{LoRA}\downarrow} + \underbrace{M_{\text{activ}}(B, L)}_{\text{checkpointing}\downarrow}
+\]
+\end{frame}
+
+\begin{frame}{Datos para el ajuste}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Construcción}
+\small
+\begin{itemize}
+  \item Convertir anotaciones existentes en instrucciones: etiquetas $\rightarrow$ preguntas, cajas $\rightarrow$ coordenadas en texto, reportes $\rightarrow$ respuestas.
+  \item Variar redacción de las preguntas (plantillas múltiples).
+  \item Generación sintética con un VLM mayor + \alert{revisión humana}.
+  \item Calidad $>$ cantidad: cientos a pocos miles de ejemplos limpios suelen bastar con LoRA.
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Cuidados}
+\small
+\begin{itemize}
+  \item Particionar por \alert{paciente, documento o escena}, no por imagen (evita fugas).
+  \item Mezclar un porcentaje de datos generales (\emph{replay}) para preservar capacidades.
+  \item Incluir ejemplos negativos: “no se observa…”, “la imagen no permite saberlo”.
+  \item Revisar balance de clases y longitud de respuestas.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Olvido catastrófico}
+Ajustar a una tarea puede \alert{degradar} capacidades generales (conversación, OCR, razonamiento).
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Biderman et al.\ (2024): \emph{LoRA learns less and forgets less}: aprende menos que el ajuste completo en dominios muy distintos, pero \alert{preserva mejor} lo previo.
+  \item El olvido aumenta con la tasa de aprendizaje, las épocas y el rango.
+\end{itemize}
+\column{0.48\textwidth}
+\textbf{Mitigaciones}
+\small
+\begin{itemize}
+  \item \emph{Replay} de datos generales (5--20\,\%).
+  \item Tasa de aprendizaje baja, pocas épocas (1--3), \emph{early stopping}.
+  \item Evaluar siempre en un conjunto \alert{general} además del de la tarea.
+  \item Mantener el adaptador separado: se puede desactivar.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Más allá de SFT: alineación por preferencias}
+Tras el ajuste supervisado, se puede optimizar con pares (respuesta preferida $y_w$, rechazada $y_l$).
+\vspace{1mm}
+\begin{block}{DPO: Direct Preference Optimization (Rafailov et al., 2023)}
+\[
+\mathcal{L}_{\text{DPO}} = -\,\mathbb{E}\left[\log\sigma\!\left(\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\text{ref}}(y_w\mid x)} - \beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\text{ref}}(y_l\mid x)}\right)\right]
+\]
+\small Sin modelo de recompensa ni RL explícito; $\pi_{\text{ref}}$ es el modelo SFT congelado.
+\end{block}
+\begin{itemize}\small
+  \item En VLMs se usa sobre todo para \alert{reducir alucinaciones visuales}: $y_l$ menciona objetos que no están en la imagen (p.\,ej.\ RLHF-V, Yu et al., 2024).
+  \item Compatible con LoRA: el modelo de referencia es el base con el adaptador desactivado.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Implementación}
+% ===============================================================
+
+\begin{frame}[fragile]{Cargar el modelo con QLoRA y LoRA (\texttt{peft})}
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.6}{7.6}\selectfont]
+import torch
+from transformers import AutoProcessor, AutoModelForImageTextToText, BitsAndBytesConfig
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+
+model_id = "Qwen/Qwen2-VL-2B-Instruct"
+bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                         bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16)
+model = AutoModelForImageTextToText.from_pretrained(model_id, quantization_config=bnb,
+                                                    torch_dtype=torch.bfloat16, device_map="auto")
+processor = AutoProcessor.from_pretrained(model_id, max_pixels=512*28*28)   # limita tokens visuales
+model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+
+lora = LoraConfig(
+    r=16, lora_alpha=32, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
+                    "gate_proj", "up_proj", "down_proj"],    # proyecciones del LLM
+)
+model = get_peft_model(model, lora)
+model.print_trainable_parameters()   # ~0.5-1 % entrenable
+\end{lstlisting}
+\small Los nombres de \texttt{target\_modules} dependen de la arquitectura: inspecciónelos con \texttt{model.named\_modules()}.
+\end{frame}
+
+\begin{frame}[fragile]{\emph{Collator}: plantilla de chat y enmascaramiento}
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.6}{7.6}\selectfont]
+def collate(batch):
+    textos, imagenes = [], []
+    for ej in batch:
+        msgs = [{"role": "user", "content": [{"type": "image"},
+                                             {"type": "text", "text": ej["pregunta"]}]},
+                {"role": "assistant", "content": [{"type": "text", "text": ej["respuesta"]}]}]
+        textos.append(processor.apply_chat_template(msgs, tokenize=False))
+        imagenes.append([ej["imagen"]])
+    enc = processor(text=textos, images=imagenes, return_tensors="pt", padding=True)
+
+    labels = enc["input_ids"].clone()
+    labels[enc["attention_mask"] == 0] = -100           # relleno
+    for i, ej in enumerate(batch):                      # enmascarar todo antes de la respuesta
+        n_prompt = len(processor(text=[prompt_de(ej)], images=[[ej["imagen"]]])["input_ids"][0])
+        labels[i, :n_prompt] = -100                     # incluye tokens de imagen e instrucción
+    enc["labels"] = labels
+    return enc
+\end{lstlisting}
+\small Entrenar con \texttt{transformers.Trainer} o \texttt{trl.SFTTrainer} pasando \texttt{data\_collator=collate} (y \texttt{remove\_unused\_columns=False}). Aquí \texttt{prompt\_de} es la plantilla aplicada sólo al turno del usuario, con \texttt{add\_generation\_prompt=True}, y se asume relleno a la derecha.
+\end{frame}
+
+\begin{frame}{Hiperparámetros: puntos de partida}
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Hiperparámetro & Valor inicial & Comentario \\
+\midrule
+Rango $r$ & 8--64 & Más alto si la tarea está lejos del preentrenamiento \\
+$\alpha$ & $r$ a $2r$ & Con rsLoRA, revisar la escala \\
+Dropout LoRA & 0.05--0.1 & Útil con pocos datos \\
+Tasa de aprendizaje & $1\times10^{-4}$ -- $2\times10^{-4}$ & 10$\times$ mayor que en ajuste completo \\
+Tasa (proyector completo) & $1\times10^{-5}$ -- $2\times10^{-5}$ & Grupo de parámetros aparte \\
+Calendario & coseno, \emph{warmup} 3--5\,\% & \\
+Épocas & 1--3 & Vigilar sobreajuste en validación \\
+\emph{Batch} efectivo & 16--64 & Vía acumulación de gradientes \\
+Precisión & bf16 (+ NF4 en QLoRA) & \\
+\bottomrule
+\end{tabular}
+\vspace{3mm}
+\begin{itemize}\small
+  \item Cambie \alert{un hiperparámetro a la vez}; la tasa de aprendizaje es el más sensible.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Evaluación y diagnóstico}
+% ===============================================================
+
+\begin{frame}{Evaluación}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{De la tarea}
+\small
+\begin{itemize}
+  \item Métricas propias: exactitud, F1, IoU de cajas, CER/WER para OCR, exactitud de campos JSON.
+  \item Conjunto de prueba \alert{separado} por paciente/documento.
+  \item Comparar siempre contra: modelo base \emph{zero-shot}, base con \emph{few-shot} y un modelo especializado clásico.
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{De capacidades generales}
+\small
+\begin{itemize}
+  \item Benchmarks: MMMU, DocVQA, ChartQA, TextVQA.
+  \item Alucinación: POPE (sondeo de existencia de objetos).
+  \item Un subconjunto pequeño y fijo basta para detectar olvido.
+  \item Revisión cualitativa: leer 50 respuestas a mano.
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\begin{alertblock}{Cuidado}
+\small Las métricas de coincidencia exacta castigan respuestas correctas con otra redacción; use normalización o un juez (validado contra humanos).
+\end{alertblock}
+\end{frame}
+
+\begin{frame}{Errores frecuentes y cómo detectarlos}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Pérdida calculada sobre el prompt}: la pérdida baja rápido pero el modelo repite la pregunta.
+  \item \textbf{Plantilla de chat incorrecta}: respuestas truncadas o que no paran.
+  \item \textbf{Sin token de fin} en las respuestas: el modelo no se detiene.
+  \item \textbf{Resolución distinta} en entrenamiento e inferencia.
+\end{itemize}
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Tasa de aprendizaje alta}: pérdida inestable, salida degenerada.
+  \item \textbf{Sobreajuste}: validación empeora tras la 1.ª época.
+  \item \textbf{\texttt{target\_modules} equivocados}: pocos parámetros entrenables, sin mejora.
+  \item \textbf{Fugas entre particiones}: resultados demasiado buenos.
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\begin{exampleblock}{Prueba de humo}
+\small Antes del entrenamiento largo: sobreajuste deliberado a 10 ejemplos. Si no logra memorizarlos, hay un error en datos, máscara o configuración.
+\end{exampleblock}
+\end{frame}
+
+% ===============================================================
+\section{Actividades y cierre}
+% ===============================================================
+
+\begin{frame}{Discusión y proyecto}
+\begin{columns}[T]
+\column{0.48\textwidth}
+\textbf{Preguntas}
+\begin{enumerate}\footnotesize
+  \item ¿Por qué se inicializa $B = 0$ y no $A = 0$? ¿Qué pasaría con ambos en cero?
+  \item ¿Qué capacidad expresiva pierde LoRA respecto al ajuste completo? ¿Cuándo importa?
+  \item ¿Por qué QLoRA no degrada mucho la calidad si el base está en 4 bits?
+  \item Para ultrasonido tiroideo: ¿ajustaría el codificador de visión? Justifique.
+\end{enumerate}
+\column{0.5\textwidth}
+\textbf{Proyecto}
+\footnotesize
+\begin{enumerate}
+  \item Elija un VLM de 2--8\,B y una tarea visual de su dominio con $\geq$\,500 ejemplos.
+  \item Línea base: \emph{zero-shot} y \emph{few-shot}.
+  \item Ajuste con QLoRA; ablación de $r \in \{4, 16, 64\}$ y de LoRA sólo en atención vs.\ todas las capas.
+  \item Opcional: LoRA también en el codificador de visión.
+  \item Reporte métricas de tarea, olvido (benchmark general) y memoria/tiempo.
+\end{enumerate}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Resumen}
+\begin{itemize}
+  \item Ajuste un VLM cuando el problema es de \alert{percepción, formato o habilidad}; para conocimiento cambiante, use RAG.
+  \item El ajuste completo cuesta $\sim$16 bytes por parámetro más activaciones: inviable para la mayoría.
+  \item \alert{LoRA}: $\Delta W = \frac{\alpha}{r}BA$; $<$\,1\,\% de parámetros, fusionable y sin latencia.
+  \item \alert{QLoRA}: base en NF4 + adaptadores en bf16 $\Rightarrow$ modelos de 7\,B en una GPU de consumo.
+  \item En VLMs: proyector completo, LLM con LoRA, codificador sólo si hay cambio de dominio visual; cuide la \alert{resolución}.
+  \item Enmascare la pérdida, respete la plantilla de chat y mida \alert{olvido} además de la tarea.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[allowframebreaks]{Referencias}
+\scriptsize
+\begin{itemize}
+  \item Hu, E.\ J.\ et al.\ (2022). \emph{LoRA: Low-Rank Adaptation of Large Language Models}. ICLR.
+  \item Dettmers, T.\ et al.\ (2023). \emph{QLoRA: Efficient Finetuning of Quantized LLMs}. NeurIPS.
+  \item Aghajanyan, A.\ et al.\ (2021). \emph{Intrinsic Dimensionality Explains the Effectiveness of Language Model Fine-Tuning}. ACL.
+  \item Houlsby, N.\ et al.\ (2019). \emph{Parameter-Efficient Transfer Learning for NLP}. ICML.
+  \item Li, X.\ L.\ \& Liang, P.\ (2021). \emph{Prefix-Tuning: Optimizing Continuous Prompts for Generation}. ACL.
+  \item Lester, B.\ et al.\ (2021). \emph{The Power of Scale for Parameter-Efficient Prompt Tuning}. EMNLP.
+  \item Ben Zaken, E.\ et al.\ (2022). \emph{BitFit: Simple Parameter-efficient Fine-tuning for Transformer-based Masked Language-models}. ACL.
+  \item Liu, H.\ et al.\ (2022). \emph{Few-Shot Parameter-Efficient Fine-Tuning is Better and Cheaper than In-Context Learning} (IA$^3$). NeurIPS.
+  \item Kalajdzievski, D.\ (2023). \emph{A Rank Stabilization Scaling Factor for Fine-Tuning with LoRA} (rsLoRA). arXiv:2312.03732.
+  \item Hayou, S.\ et al.\ (2024). \emph{LoRA+: Efficient Low Rank Adaptation of Large Models}. ICML.
+  \item Liu, S.-Y.\ et al.\ (2024). \emph{DoRA: Weight-Decomposed Low-Rank Adaptation}. ICML.
+  \item Meng, F.\ et al.\ (2024). \emph{PiSSA: Principal Singular Values and Singular Vectors Adaptation of Large Language Models}. NeurIPS.
+  \item Kopiczko, D.\ J.\ et al.\ (2024). \emph{VeRA: Vector-based Random Matrix Adaptation}. ICLR.
+  \item Biderman, D.\ et al.\ (2024). \emph{LoRA Learns Less and Forgets Less}. TMLR.
+  \item Liu, H.\ et al.\ (2023). \emph{Visual Instruction Tuning} (LLaVA). NeurIPS.
+  \item Liu, H.\ et al.\ (2024). \emph{Improved Baselines with Visual Instruction Tuning} (LLaVA-1.5). CVPR.
+  \item Wang, P.\ et al.\ (2024). \emph{Qwen2-VL: Enhancing Vision-Language Model's Perception of the World at Any Resolution}. arXiv:2409.12191.
+  \item Rafailov, R.\ et al.\ (2023). \emph{Direct Preference Optimization: Your Language Model is Secretly a Reward Model}. NeurIPS.
+  \item Yu, T.\ et al.\ (2024). \emph{RLHF-V: Towards Trustworthy MLLMs via Behavior Alignment from Fine-grained Correctional Human Feedback}. CVPR.
+  \item Li, Y.\ et al.\ (2023). \emph{Evaluating Object Hallucination in Large Vision-Language Models} (POPE). EMNLP.
+  \item Yue, X.\ et al.\ (2024). \emph{MMMU: A Massive Multi-discipline Multimodal Understanding and Reasoning Benchmark}. CVPR.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[standout]
+¿Preguntas?
+\end{frame}
+
+\end{document}

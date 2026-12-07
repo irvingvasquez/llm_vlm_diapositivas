@@ -615,37 +615,7 @@ Control de acceso & \textcolor{verde}{Por documento} & \textcolor{rojo}{Mezclado
 \end{itemize}
 \end{frame}
 
-% ===============================================================
-\section{Implementación mínima}
-% ===============================================================
 
-\begin{frame}[fragile]{Prototipo mínimo en Python}
-\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.3}{7.2}\selectfont]
-from sentence_transformers import SentenceTransformer
-import faiss, numpy as np
-
-# 1) Indexacion (offline). Los modelos E5 esperan los prefijos "query:" / "passage:"
-chunks = cargar_y_fragmentar("docs/", tam=400, traslape=60)          # list[str]
-enc = SentenceTransformer("intfloat/multilingual-e5-base")
-D = enc.encode(["passage: " + c for c in chunks], normalize_embeddings=True)
-index = faiss.IndexFlatIP(D.shape[1]); index.add(D.astype(np.float32))  # IP = coseno
-
-# 2) Recuperacion (online)
-def recuperar(pregunta, k=5):
-    q = enc.encode(["query: " + pregunta], normalize_embeddings=True)
-    _, ids = index.search(q.astype(np.float32), k)
-    return [chunks[i] for i in ids[0]]
-
-# 3) Aumento + generacion
-def rag(pregunta, llm, k=5):
-    pasajes = recuperar(pregunta, k)
-    ctx = "\n".join(f"[{i+1}] {p}" for i, p in enumerate(pasajes))
-    prompt = ("Responde solo con base en el contexto; si no esta, dilo. Cita como [n].\n\n"
-              f"Contexto:\n{ctx}\n\nPregunta: {pregunta}\nRespuesta:")
-    return llm(prompt), pasajes          # devolver evidencia para auditar
-\end{lstlisting}
-\footnotesize Extensiones: BM25 + RRF, cross-encoder (top-50 $\rightarrow$ top-5), conjunto dorado con Recall@$k$ y fidelidad.
-\end{frame}
 
 % ===============================================================
 \section{Buenas prácticas y actividades}
