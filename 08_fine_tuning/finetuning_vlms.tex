@@ -548,57 +548,59 @@ Tras el ajuste supervisado, se puede optimizar con pares (respuesta preferida $y
 \end{itemize}
 \end{frame}
 
-% ===============================================================
-\section{Implementación}
-% ===============================================================
+%% ===============================================================
+%\section{Implementación}
+%% ===============================================================
+%
+%\begin{frame}[fragile]{Cargar el modelo con QLoRA y LoRA (\texttt{peft})}
+%\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.6}{7.6}\selectfont]
+%import torch
+%from transformers import AutoProcessor, AutoModelForImageTextToText, BitsAndBytesConfig
+%from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+%
+%model_id = "Qwen/Qwen2-VL-2B-Instruct"
+%bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+%                         bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16)
+%model = AutoModelForImageTextToText.from_pretrained(model_id, quantization_config=bnb,
+%                                                    torch_dtype=torch.bfloat16, device_map="auto")
+%processor = AutoProcessor.from_pretrained(model_id, max_pixels=512*28*28)   # limita tokens visuales
+%model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+%
+%lora = LoraConfig(
+%    r=16, lora_alpha=32, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
+%    target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
+%                    "gate_proj", "up_proj", "down_proj"],    # proyecciones del LLM
+%)
+%model = get_peft_model(model, lora)
+%model.print_trainable_parameters()   # ~0.5-1 % entrenable
+%\end{lstlisting}
+%\small Los nombres de \texttt{target\_modules} dependen de la arquitectura: inspecciónelos con \texttt{model.named\_modules()}.
+%\end{frame}
 
-\begin{frame}[fragile]{Cargar el modelo con QLoRA y LoRA (\texttt{peft})}
-\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.6}{7.6}\selectfont]
-import torch
-from transformers import AutoProcessor, AutoModelForImageTextToText, BitsAndBytesConfig
-from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 
-model_id = "Qwen/Qwen2-VL-2B-Instruct"
-bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                         bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16)
-model = AutoModelForImageTextToText.from_pretrained(model_id, quantization_config=bnb,
-                                                    torch_dtype=torch.bfloat16, device_map="auto")
-processor = AutoProcessor.from_pretrained(model_id, max_pixels=512*28*28)   # limita tokens visuales
-model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+%\begin{frame}[fragile]{\emph{Collator}: plantilla de chat y enmascaramiento}
+%\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.6}{7.6}\selectfont]
+%def collate(batch):
+%    textos, imagenes = [], []
+%    for ej in batch:
+%        msgs = [{"role": "user", "content": [{"type": "image"},
+%                                             {"type": "text", "text": ej["pregunta"]}]},
+%                {"role": "assistant", "content": [{"type": "text", "text": ej["respuesta"]}]}]
+%        textos.append(processor.apply_chat_template(msgs, tokenize=False))
+%        imagenes.append([ej["imagen"]])
+%    enc = processor(text=textos, images=imagenes, return_tensors="pt", padding=True)
+%
+%    labels = enc["input_ids"].clone()
+%    labels[enc["attention_mask"] == 0] = -100           # relleno
+%    for i, ej in enumerate(batch):                      # enmascarar todo antes de la respuesta
+%        n_prompt = len(processor(text=[prompt_de(ej)], images=[[ej["imagen"]]])["input_ids"][0])
+%        labels[i, :n_prompt] = -100                     # incluye tokens de imagen e instrucción
+%    enc["labels"] = labels
+%    return enc
+%\end{lstlisting}
+%\small Entrenar con \texttt{transformers.Trainer} o \texttt{trl.SFTTrainer} pasando \texttt{data\_collator=collate} (y \texttt{remove\_unused\_columns=False}). Aquí \texttt{prompt\_de} es la plantilla aplicada sólo al turno del usuario, con \texttt{add\_generation\_prompt=True}, y se asume relleno a la derecha.
+%\end{frame}
 
-lora = LoraConfig(
-    r=16, lora_alpha=32, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
-    target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                    "gate_proj", "up_proj", "down_proj"],    # proyecciones del LLM
-)
-model = get_peft_model(model, lora)
-model.print_trainable_parameters()   # ~0.5-1 % entrenable
-\end{lstlisting}
-\small Los nombres de \texttt{target\_modules} dependen de la arquitectura: inspecciónelos con \texttt{model.named\_modules()}.
-\end{frame}
-
-\begin{frame}[fragile]{\emph{Collator}: plantilla de chat y enmascaramiento}
-\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.6}{7.6}\selectfont]
-def collate(batch):
-    textos, imagenes = [], []
-    for ej in batch:
-        msgs = [{"role": "user", "content": [{"type": "image"},
-                                             {"type": "text", "text": ej["pregunta"]}]},
-                {"role": "assistant", "content": [{"type": "text", "text": ej["respuesta"]}]}]
-        textos.append(processor.apply_chat_template(msgs, tokenize=False))
-        imagenes.append([ej["imagen"]])
-    enc = processor(text=textos, images=imagenes, return_tensors="pt", padding=True)
-
-    labels = enc["input_ids"].clone()
-    labels[enc["attention_mask"] == 0] = -100           # relleno
-    for i, ej in enumerate(batch):                      # enmascarar todo antes de la respuesta
-        n_prompt = len(processor(text=[prompt_de(ej)], images=[[ej["imagen"]]])["input_ids"][0])
-        labels[i, :n_prompt] = -100                     # incluye tokens de imagen e instrucción
-    enc["labels"] = labels
-    return enc
-\end{lstlisting}
-\small Entrenar con \texttt{transformers.Trainer} o \texttt{trl.SFTTrainer} pasando \texttt{data\_collator=collate} (y \texttt{remove\_unused\_columns=False}). Aquí \texttt{prompt\_de} es la plantilla aplicada sólo al turno del usuario, con \texttt{add\_generation\_prompt=True}, y se asume relleno a la derecha.
-\end{frame}
 
 \begin{frame}{Hiperparámetros: puntos de partida}
 \centering
