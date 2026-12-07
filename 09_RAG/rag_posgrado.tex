@@ -1,0 +1,751 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usetheme{metropolis}
+\metroset{sectionpage=none}   % sin portadillas de sección (mantiene ~30 diapositivas)
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,multirow,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+
+% ---------- Paleta ----------
+\definecolor{cVis}{HTML}{1F77B4}   % visión
+\definecolor{cTxt}{HTML}{D62728}   % texto
+\definecolor{cProj}{HTML}{2CA02C}  % proyector
+\definecolor{cLLM}{HTML}{9467BD}   % LLM
+\definecolor{cConv}{HTML}{FF7F0E}  % convolución
+\definecolor{cAtt}{HTML}{17BECF}   % atención
+\definecolor{cGray}{HTML}{7F7F7F}
+\setbeamercolor{alerted text}{fg=cTxt}
+
+% Alias usados en las figuras de esta clase
+\colorlet{azul}{cVis}
+\colorlet{naranja}{cConv}
+\colorlet{verde}{cProj}
+\colorlet{rojo}{cTxt}
+
+% ---------- Español sin babel ----------
+\renewcommand{\figurename}{Figura}
+\renewcommand{\tablename}{Tabla}
+\newcommand{\ie}{i.\,e.}
+\newcommand{\eg}{p.\,ej.}
+
+% ---------- Código ----------
+\lstset{
+  language=Python, basicstyle=\ttfamily\scriptsize, keywordstyle=\color{cVis}\bfseries,
+  commentstyle=\color{cGray}\itshape, stringstyle=\color{cTxt}, showstringspaces=false,
+  frame=single, rulecolor=\color{black!20}, backgroundcolor=\color{black!3},
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ñ}{{\~n}}1
+}
+
+% ---------- Recuadros ----------
+\newcommand{\refbox}[1]{\begin{flushright}\vspace{-2mm}{\scriptsize\color{cGray}#1}\end{flushright}}
+
+% ---------- Utilidades de esta clase ----------
+\DeclareMathOperator*{\argmax}{arg\,max}
+\DeclareMathOperator*{\topk}{top\text{-}k}
+\tikzset{
+  caja/.style={draw=azul, fill=azul!8, rounded corners=3pt, minimum height=8mm,
+               minimum width=20mm, align=center, font=\scriptsize},
+  cajaN/.style={caja, draw=naranja, fill=naranja!12},
+  cajaV/.style={caja, draw=verde, fill=verde!10},
+  db/.style={cylinder, shape border rotate=90, aspect=0.25, draw=azul,
+             fill=azul!15, minimum height=11mm, minimum width=14mm, align=center, font=\scriptsize},
+  flecha/.style={-{Stealth[length=2.2mm]}, thick, draw=azul!80},
+}
+
+\title{LLMs \& VLMs course}
+\subtitle{Generación Aumentada por Recuperación (RAG)}
+\author{Juan Irving Vasquez}
+\date{\today}
+\institute{Instituto Politécnico Nacional (IPN)}
+\titlegraphic{\includegraphics[height=1.2cm]{ipn-cidetec.png}\hspace{0.1cm}\includegraphics[height=1.2cm]{escudoESCOM}}
+
+\begin{document}
+
+\maketitle
+
+% ---------------------------------------------------------------
+\begin{frame}{Objetivos de la sesión}
+Al terminar la clase, el estudiante podrá:
+\begin{enumerate}
+  \item Explicar \alert{por qué} los LLM necesitan conocimiento externo y cómo RAG lo formaliza.
+  \item Describir el \alert{pipeline completo}: indexación, recuperación, aumento y generación.
+  \item Comparar recuperación \alert{dispersa}, \alert{densa}, \alert{híbrida} y el papel del \alert{re-ranking}.
+  \item Reconocer variantes avanzadas (HyDE, Self-RAG, CRAG, GraphRAG, RAG agéntico, RAG multimodal).
+  \item \alert{Evaluar} un sistema RAG por separado en recuperación y en generación.
+  \item Implementar un prototipo mínimo y diagnosticar sus fallas.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Agenda}
+\setbeamertemplate{section in toc}[sections numbered]
+\begin{columns}[T]
+\column{0.45\textwidth}\tableofcontents[sections={1-5}]
+\column{0.45\textwidth}\tableofcontents[sections={6-9}]
+\end{columns}
+\end{frame}
+
+% ===============================================================
+\section{Motivación}
+% ===============================================================
+
+\begin{frame}{Limitaciones del conocimiento paramétrico}
+Un LLM almacena conocimiento \alert{en sus pesos} $\theta$. Esto implica:
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{itemize}
+  \item \textbf{Fecha de corte:} no conoce hechos posteriores al entrenamiento.
+  \item \textbf{Alucinaciones:} genera texto plausible pero falso, con alta confianza.
+  \item \textbf{Cola larga:} hechos poco frecuentes en el corpus se recuerdan mal.
+\end{itemize}
+\column{0.5\textwidth}
+\begin{itemize}
+  \item \textbf{Datos privados:} no tiene acceso a documentos internos.
+  \item \textbf{Sin trazabilidad:} no puede citar de dónde sale una afirmación.
+  \item \textbf{Actualizar es caro:} re-entrenar o hacer \emph{fine-tuning} por cada cambio no escala.
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\begin{alertblock}{Idea central}
+Separar \textbf{conocimiento} (memoria no paramétrica, editable) de \textbf{razonamiento y lenguaje} (memoria paramétrica).
+\end{alertblock}
+\end{frame}
+
+
+
+\newcommand{\hito}[3]{%
+    \fill[naranja] (#1,0) circle (2.2pt);
+    \node[above=2pt, font=\footnotesize\bfseries, text=azul] at (#1,0) {#2};
+    \node[below=4pt, align=center] at (#1,0) {#3};}
+\begin{frame}{Breve historia}
+\centering
+\resizebox{0.97\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[thick, azul, -{Stealth}] (0,0) -- (14.5,0);
+  \hito{0.6}{2017}{DrQA: recuperar\\+ leer}
+  \hito{2.6}{2020}{REALM, DPR,\\RAG (Lewis et al.)}
+  \hito{4.8}{2021}{FiD, RETRO\\(2022)}
+  \hito{7.0}{2023}{HyDE, \emph{Lost in}\\\emph{the Middle}}
+  \hito{9.3}{2024}{Self-RAG, CRAG,\\GraphRAG, ColPali}
+  \hito{12.0}{2025--26}{RAG agéntico,\\contextos largos}
+\end{tikzpicture}}
+\vspace{4mm}
+\begin{itemize}\small
+  \item El término \emph{Retrieval-Augmented Generation} se acuña en Lewis et al.\ (NeurIPS 2020).
+  \item La tendencia: de un modelo \emph{retriever+generator} entrenado conjuntamente a \alert{sistemas modulares} sobre LLM congelados.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Formulación}
+% ===============================================================
+
+\begin{frame}{Formulación probabilística (Lewis et al., 2020)}
+Dada una consulta $x$ y un corpus $\mathcal{D}$, tratamos el documento $z$ como \alert{variable latente}:
+\[
+p(y \mid x) \;=\; \sum_{z \in \mathcal{D}} \underbrace{p_\eta(z \mid x)}_{\text{recuperador}}\;\underbrace{p_\theta(y \mid x, z)}_{\text{generador}}
+\;\approx\; \sum_{z \in \topk\, p_\eta(\cdot\mid x)} p_\eta(z\mid x)\, p_\theta(y\mid x,z)
+\]
+con un recuperador denso
+\[
+p_\eta(z \mid x) \propto \exp\!\big(\mathbf{d}(z)^\top \mathbf{q}(x)\big), \qquad
+\mathbf{q} = \mathrm{Enc}_Q(x),\;\; \mathbf{d} = \mathrm{Enc}_D(z).
+\]
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{RAG-Sequence}: el mismo $z$ para toda la secuencia
+\[\textstyle p(y|x) \approx \sum_z p_\eta(z|x)\prod_i p_\theta(y_i|x,z,y_{<i})\]
+\column{0.5\textwidth}
+\textbf{RAG-Token}: se marginaliza en cada token
+\[\textstyle p(y|x) \approx \prod_i \sum_z p_\eta(z|x)\, p_\theta(y_i|x,z,y_{<i})\]
+\end{columns}
+\end{frame}
+
+
+
+% ===============================================================
+\section{Arquitectura de un sistema RAG}
+% ===============================================================
+
+\begin{frame}{Pipeline general}
+\centering
+\resizebox{0.97\textwidth}{!}{%
+\begin{tikzpicture}[node distance=6mm and 7mm]
+  % Fase offline
+  \node[caja] (docs) {Documentos\\(PDF, HTML, BD)};
+  \node[caja, right=of docs] (parse) {Extracción\\y limpieza};
+  \node[caja, right=of parse] (chunk) {Fragmentación\\(\emph{chunking})};
+  \node[cajaN, right=of chunk] (emb) {Encoder\\$\mathrm{Enc}_D$};
+  \node[db, right=of emb] (idx) {Índice\\vectorial};
+  \draw[flecha] (docs) -- (parse);
+  \draw[flecha] (parse) -- (chunk);
+  \draw[flecha] (chunk) -- (emb);
+  \draw[flecha] (emb) -- (idx);
+
+  % Fase online
+  \node[caja, below=16mm of docs] (q) {Consulta\\$x$};
+  \node[cajaN, right=of q] (qenc) {Encoder\\$\mathrm{Enc}_Q$};
+  \node[caja, right=of qenc] (ret) {Búsqueda\\top-$k$};
+  \node[caja, right=of ret] (rr) {Re-ranking};
+  \node[caja, right=of rr] (pr) {Prompt\\$x + z_{1..k}$};
+  \node[cajaV, right=of pr] (llm) {LLM\\$\rightarrow \hat y$};
+  \draw[flecha] (q) -- (qenc);
+  \draw[flecha] (qenc) -- (ret);
+  \draw[flecha] (ret) -- (rr);
+  \draw[flecha] (rr) -- (pr);
+  \draw[flecha] (pr) -- (llm);
+  \draw[flecha, dashed] (idx.south) |- ($(ret.north)+(0,4mm)$) -- (ret.north);
+
+  \begin{scope}[on background layer]
+    \node[draw=gray!50, dashed, rounded corners, fit=(docs)(idx), inner sep=3mm,
+          label={[font=\scriptsize\bfseries, text=gray]above left:Indexación (\emph{offline})}] {};
+    \node[draw=gray!50, dashed, rounded corners, fit=(q)(llm), inner sep=3mm,
+          label={[font=\scriptsize\bfseries, text=gray]below left:Consulta (\emph{online})}] {};
+  \end{scope}
+\end{tikzpicture}}
+\end{frame}
+
+\begin{frame}{Fragmentación (\emph{chunking})}
+El \alert{granulado} de recuperación determina qué puede encontrar el sistema.
+\begin{columns}[T]
+\column{0.55\textwidth}
+\begin{itemize}\small
+  \item \textbf{Tamaño fijo} (p.\,ej.\ 256–512 tokens) con \textbf{traslape} (10–20\,\%).
+  \item \textbf{Recursivo/estructural}: respeta secciones, párrafos, tablas, código.
+  \item \textbf{Semántico}: corta donde cambia la similitud entre oraciones consecutivas.
+  \item \textbf{Jerárquico}: recuperar fragmentos pequeños, entregar al LLM el padre (sección).
+  \item \textbf{Contextual}: anteponer a cada fragmento un resumen del documento antes de indexar.
+\end{itemize}
+\column{0.42\textwidth}
+\begin{block}{Compromiso}
+\small
+\textbf{Pequeño}: embedding preciso, pero pierde contexto.\\[1mm]
+\textbf{Grande}: más contexto, pero el embedding se ``diluye'' y consume ventana.
+\end{block}
+\begin{alertblock}{Metadatos}
+\small Guarde fuente, página, fecha, sección: permiten \emph{filtros} y \emph{citas}.
+\end{alertblock}
+\end{columns}
+\end{frame}
+
+% ===============================================================
+\section{Recuperación}
+% ===============================================================
+
+\begin{frame}{Recuperación dispersa: BM25}
+Representación tipo bolsa de palabras; coincidencia \alert{léxica} exacta.
+\[
+\mathrm{BM25}(q,d) = \sum_{t \in q} \mathrm{IDF}(t)\cdot
+\frac{f(t,d)\,(k_1+1)}{f(t,d) + k_1\!\left(1 - b + b\,\frac{|d|}{\mathrm{avgdl}}\right)}
+\]
+\[
+\mathrm{IDF}(t) = \ln\!\left(\frac{N - n(t) + 0.5}{n(t) + 0.5} + 1\right), \qquad k_1 \in [1.2, 2.0],\; b \approx 0.75
+\]
+\begin{columns}[T]
+\column{0.48\textwidth}
+\textcolor{verde}{\textbf{Fortalezas}}
+\begin{itemize}\small
+  \item Nombres propios, códigos, siglas, IDs.
+  \item Sin entrenamiento; índice invertido muy eficiente.
+  \item Base sorprendentemente fuerte fuera de dominio.
+\end{itemize}
+\column{0.48\textwidth}
+\textcolor{rojo}{\textbf{Debilidades}}
+\begin{itemize}\small
+  \item \emph{Vocabulary mismatch}: “auto” vs.\ “vehículo”.
+  \item No captura paráfrasis ni semántica.
+  \item Sensible al idioma y a la tokenización.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Recuperación densa: bi-encoders}
+\begin{columns}[c]
+\column{0.42\textwidth}
+\centering
+\begin{tikzpicture}[node distance=5mm]
+  \node[caja] (q) {Consulta $x$};
+  \node[cajaN, below=of q] (eq) {$\mathrm{Enc}_Q$};
+  \node[caja, right=12mm of q] (d) {Pasaje $z$};
+  \node[cajaN, below=of d] (ed) {$\mathrm{Enc}_D$};
+  \node[cajaV, below=10mm of $(eq)!0.5!(ed)$] (s) {$s(x,z)=\mathbf{q}^\top\mathbf{d}$};
+  \draw[flecha] (q) -- (eq); \draw[flecha] (d) -- (ed);
+  \draw[flecha] (eq) -- node[left, font=\tiny]{$\mathbf{q}$} (s);
+  \draw[flecha] (ed) -- node[right, font=\tiny]{$\mathbf{d}$} (s);
+\end{tikzpicture}
+\column{0.56\textwidth}
+\begin{itemize}\small
+  \item Codifica consulta y pasaje \alert{por separado} $\Rightarrow$ los $\mathbf{d}$ se precomputan.
+  \item Similitud: producto punto o coseno.
+  \item Ejemplos: DPR, E5, BGE, GTE, modelos de \emph{embeddings} comerciales.
+\end{itemize}
+\vspace{2mm}
+\textbf{Entrenamiento contrastivo (InfoNCE):}
+\[
+\mathcal{L} = -\log
+\frac{e^{s(x,z^+)/\tau}}{e^{s(x,z^+)/\tau} + \sum_{j} e^{s(x,z_j^-)/\tau}}
+\]
+\small Negativos: \emph{in-batch} + \alert{negativos difíciles} (p.\,ej.\ minados con BM25).
+\end{columns}
+\end{frame}
+
+\begin{frame}{Búsqueda de vecinos aproximados (ANN)}
+Buscar el top-$k$ exacto en $N\!\sim\!10^7$ vectores es $\mathcal{O}(Nd)$ por consulta $\Rightarrow$ se usan índices \alert{aproximados}.
+\vspace{2mm}
+\begin{center}
+\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+Método & Idea & Ventaja & Costo \\
+\midrule
+Flat (exacto) & Fuerza bruta & Recall = 1 & Lento a escala \\
+IVF & $k$-means; buscar en $n_{\text{probe}}$ celdas & Rápido & Pierde vecinos en fronteras \\
+PQ & Cuantización por subespacios & Memoria $\downarrow$ 10–60$\times$ & Distancias aproximadas \\
+HNSW & Grafo navegable multicapa & Excelente recall/latencia & Memoria alta, inserción lenta \\
+\bottomrule
+\end{tabular}
+\end{center}
+\vspace{2mm}
+\begin{itemize}\small
+  \item Bibliotecas: FAISS, hnswlib, ScaNN. Bases vectoriales: pgvector, Qdrant, Milvus, Weaviate, etc.
+  \item Hiperparámetros ($n_{\text{probe}}$, \texttt{efSearch}) controlan el compromiso \alert{recall vs.\ latencia}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Recuperación híbrida y fusión}
+Dispersa y densa cometen \alert{errores distintos} $\Rightarrow$ combinarlas suele mejorar el recall.
+\vspace{2mm}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Reciprocal Rank Fusion (RRF)}
+\[
+\mathrm{RRF}(d) = \sum_{r \in \mathcal{R}} \frac{1}{\kappa + \mathrm{rank}_r(d)}, \quad \kappa = 60
+\]
+\small
+\begin{itemize}
+  \item Sólo usa posiciones: no requiere calibrar puntajes.
+  \item Robusta y sin entrenamiento.
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Combinación lineal}
+\[
+s(d) = \alpha\, \tilde s_{\text{denso}}(d) + (1-\alpha)\, \tilde s_{\text{BM25}}(d)
+\]
+\small
+\begin{itemize}
+  \item Requiere normalizar ($\tilde s$: min–max o z-score).
+  \item $\alpha$ se ajusta en un conjunto de validación.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Re-ranking: cross-encoders y late interaction}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{block}{Cross-encoder}
+\small
+$s(x,z) = \mathbf{w}^\top \mathrm{BERT}([\texttt{CLS}]\,x\,[\texttt{SEP}]\,z)_{\texttt{CLS}}$
+\begin{itemize}
+  \item Atención \alert{conjunta} consulta–pasaje: mucho más preciso.
+  \item No se puede precomputar: sólo sobre los top-50/100 candidatos.
+  \item Patrón típico: \emph{recuperar 100 $\rightarrow$ re-rankear $\rightarrow$ quedarse con 5}.
+\end{itemize}
+\end{block}
+\column{0.5\textwidth}
+\begin{block}{ColBERT (late interaction)}
+\small
+Un embedding \alert{por token}; puntaje MaxSim:
+\[
+s(x,z) = \sum_{i=1}^{|x|} \max_{j=1}^{|z|} \mathbf{q}_i^\top \mathbf{d}_j
+\]
+\begin{itemize}
+  \item Precisión cercana al cross-encoder.
+  \item Documentos precomputables, pero índice mucho más grande.
+\end{itemize}
+\end{block}
+\end{columns}
+\vspace{2mm}
+\centering\small También se usan LLMs como re-rankers (\emph{pointwise}, \emph{listwise}).
+\end{frame}
+
+% ===============================================================
+\section{Aumento y generación}
+% ===============================================================
+
+\begin{frame}[fragile]{Construcción del prompt}
+\begin{columns}[T]
+\column{0.55\textwidth}
+\begin{lstlisting}[language={}]
+Eres un asistente. Responde SOLO con base en
+el contexto. Si la respuesta no esta en el
+contexto, di "No tengo informacion suficiente".
+Cita las fuentes como [n].
+
+Contexto:
+[1] (manual_rh.pdf, p. 12) Los empleados con
+    mas de 1 anio tienen 12 dias de ...
+[2] (circular_2026.pdf, p. 2) A partir de
+    enero de 2026 ...
+
+Pregunta: {pregunta}
+Respuesta:
+\end{lstlisting}
+\column{0.42\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Instrucción de fundamentación}: responder sólo con el contexto.
+  \item \textbf{Opción de abstenerse}: reduce alucinaciones.
+  \item \textbf{Citas con identificadores} $\Rightarrow$ verificabilidad.
+  \item \textbf{Metadatos} (fuente, fecha) ayudan a resolver conflictos.
+  \item Separar claramente contexto e instrucción (mitiga \emph{prompt injection} desde documentos).
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{¿Cuánto contexto? \emph{Lost in the middle}}
+\begin{columns}[c]
+\column{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[-{Stealth}] (0,0) -- (5,0) node[below left, align=right]{posición del\\pasaje relevante};
+  \draw[-{Stealth}] (0,0) -- (0,3.2) node[above]{exactitud};
+  \draw[very thick, naranja] plot[smooth] coordinates {(0.3,2.8) (1.2,1.9) (2.5,1.4) (3.8,1.9) (4.7,2.5)};
+  \node at (0.4,-0.3) {inicio}; \node at (2.5,-0.3) {medio}; \node at (4.6,-0.3) {final};
+\end{tikzpicture}
+\\[1mm]
+{\tiny Esquema cualitativo de la curva en U}
+\column{0.48\textwidth}
+\small
+\begin{itemize}
+  \item Liu et al.\ (TACL 2024): el desempeño es mejor cuando la evidencia está al \alert{inicio} o al \alert{final} del contexto.
+  \item Más pasajes $\neq$ mejor: aumenta el \alert{ruido} y los distractores.
+  \item Prácticas: re-ranking agresivo, ordenar por relevancia, compresión/resumen de pasajes, $k$ pequeño y preciso.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ===============================================================
+\section{RAG avanzado}
+% ===============================================================
+
+
+
+\begin{frame}{Transformación de consultas}
+\begin{block}{HyDE: Hypothetical Document Embeddings (Gao et al., 2023)}
+\small
+1) Un LLM genera un documento \emph{hipotético} $\tilde z$ que respondería $x$.\quad
+2) Se recupera con $\mathrm{Enc}_D(\tilde z)$ en lugar de $\mathrm{Enc}_Q(x)$.\\
+Intuición: comparar documento-con-documento reduce la asimetría consulta–pasaje. Aunque $\tilde z$ contenga errores, comparte vocabulario y estructura con los pasajes reales.
+\end{block}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Multi-query}
+\small\begin{itemize}
+  \item Generar $m$ paráfrasis de $x$, recuperar para cada una, fusionar con RRF.
+\end{itemize}
+\textbf{Step-back prompting}
+\small\begin{itemize}
+  \item Formular una pregunta más general para recuperar principios de fondo.
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Descomposición (multi-hop)}
+\small\begin{itemize}
+  \item “¿Qué universidad estudió el director de la película X?” $\Rightarrow$ (1) director de X, (2) universidad de ese director.
+  \item Cada sub-respuesta condiciona la siguiente recuperación.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{RAG adaptativo y correctivo}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{block}{Self-RAG (Asai et al., ICLR 2024)}
+\small
+El modelo se entrena para emitir \alert{tokens de reflexión}:
+\begin{itemize}
+  \item \texttt{[Retrieve]}: ¿necesito recuperar?
+  \item \texttt{[IsRel]}: ¿el pasaje es relevante?
+  \item \texttt{[IsSup]}: ¿la respuesta está sustentada?
+  \item \texttt{[IsUse]}: ¿la respuesta es útil?
+\end{itemize}
+Permite recuperar \emph{bajo demanda} y criticar su propia salida.
+\end{block}
+\column{0.5\textwidth}
+\begin{block}{CRAG (Yan et al., 2024)}
+\small
+Un evaluador ligero califica la calidad de lo recuperado:
+\begin{itemize}
+  \item \textbf{Correcto} $\rightarrow$ refinar y usar.
+  \item \textbf{Incorrecto} $\rightarrow$ descartar y buscar en la web.
+  \item \textbf{Ambiguo} $\rightarrow$ combinar ambas fuentes.
+\end{itemize}
+Idea clave: \alert{no confiar ciegamente} en el recuperador.
+\end{block}
+\end{columns}
+\end{frame}
+
+\begin{frame}{GraphRAG y RAG agéntico}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{GraphRAG (Edge et al., 2024)}
+\small
+\begin{itemize}
+  \item Un LLM extrae \alert{entidades y relaciones} $\Rightarrow$ grafo de conocimiento.
+  \item Detección de comunidades (Leiden) + resúmenes jerárquicos por comunidad.
+  \item Bueno para preguntas \emph{globales}: “¿Cuáles son los temas principales del corpus?”, donde el top-$k$ de fragmentos falla.
+  \item Costo: indexación cara (muchas llamadas al LLM).
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{RAG agéntico}
+\small
+\begin{itemize}
+  \item El LLM decide \alert{cuándo}, \alert{dónde} y \alert{cómo} buscar, en un ciclo razonar $\rightarrow$ actuar $\rightarrow$ observar (estilo ReAct).
+  \item Herramientas: buscador vectorial, web, SQL, APIs.
+  \item Ventaja: preguntas abiertas y multi-paso.
+  \item Riesgos: latencia, costo, ciclos, menor reproducibilidad.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{RAG multimodal}
+Conexión con modelos visión–lenguaje: los documentos reales tienen \alert{tablas, figuras y diagramas}.
+\vspace{2mm}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Enfoque por conversión a texto}
+\small
+\begin{itemize}
+  \item OCR + parsing de layout; tablas a Markdown.
+  \item Un VLM genera \emph{descripciones} de figuras que se indexan como texto.
+  \item Simple, pero la conversión pierde información.
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Recuperación visual directa}
+\small
+\begin{itemize}
+  \item Indexar la \alert{imagen de cada página}.
+  \item ColPali (Faysse et al., ICLR 2025): embeddings multi-vector de parches de un VLM + MaxSim estilo ColBERT.
+  \item Las páginas recuperadas se pasan como imágenes a un VLM generador.
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\centering\small Pregunta para discutir: ¿qué se pierde al convertir una gráfica a texto?
+\end{frame}
+
+
+\begin{frame}{RAG vs.\ \emph{fine-tuning} vs.\ contexto largo}
+\centering
+\small
+\begin{tabular}{@{}p{3.1cm}p{3.2cm}p{3.2cm}p{3.2cm}@{}}
+\toprule
+ & \textbf{RAG} & \textbf{Fine-tuning} & \textbf{Contexto largo} \\
+\midrule
+Conocimiento nuevo / cambiante & \textcolor{verde}{Excelente: re-indexar} & \textcolor{rojo}{Pobre: re-entrenar} & Bueno si cabe \\
+Estilo, formato, tarea & Limitado & \textcolor{verde}{Excelente} & Limitado (few-shot) \\
+Trazabilidad / citas & \textcolor{verde}{Natural} & \textcolor{rojo}{Difícil} & Posible \\
+Corpus muy grande & \textcolor{verde}{Escala} & — & \textcolor{rojo}{No cabe / caro} \\
+Costo por consulta & Bajo–medio & Bajo & \textcolor{rojo}{Alto} (tokens) \\
+Control de acceso & \textcolor{verde}{Por documento} & \textcolor{rojo}{Mezclado en pesos} & Por consulta \\
+\bottomrule
+\end{tabular}
+\vspace{4mm}
+\begin{alertblock}{No son excluyentes}
+\small Es común combinar: \emph{fine-tuning} del recuperador o del generador \emph{para} RAG, y usar contexto largo para entregar más evidencia recuperada.
+\end{alertblock}
+\end{frame}
+
+% ===============================================================
+\section{Evaluación}
+% ===============================================================
+
+\begin{frame}{Evaluar por componentes}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Recuperación} (requiere juicios de relevancia)
+\small
+\[
+\mathrm{Recall@}k = \frac{|\mathrm{Rel} \cap \mathrm{Top}_k|}{|\mathrm{Rel}|}
+\qquad
+\mathrm{MRR} = \frac{1}{|Q|}\sum_{q} \frac{1}{\mathrm{rank}_q}
+\]
+\[
+\mathrm{nDCG@}k = \frac{1}{\mathrm{IDCG@}k}\sum_{i=1}^{k} \frac{2^{\mathrm{rel}_i}-1}{\log_2(i+1)}
+\]
+\begin{itemize}
+  \item Recall@$k$ es la cota superior: si la evidencia no se recupera, el LLM no puede usarla.
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Generación}
+\small
+\begin{itemize}
+  \item \textbf{Fidelidad} (\emph{faithfulness}): ¿cada afirmación está sustentada en el contexto?
+  \item \textbf{Relevancia de la respuesta}: ¿responde la pregunta?
+  \item \textbf{Exactitud}: EM / F1 contra respuesta de referencia.
+  \item \textbf{Calidad de citas}: precisión y recall de las citas.
+  \item Herramientas: RAGAS (Es et al., 2024), ARES, \emph{LLM-as-a-judge} (validar contra anotación humana).
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Diagnóstico: ¿dónde falló?}
+\centering
+\resizebox{0.97\textwidth}{!}{%
+\begin{tikzpicture}[node distance=5mm and 10mm, font=\scriptsize]
+  \node[caja, minimum width=34mm] (a) {¿El pasaje correcto\\está en el índice?};
+  \node[caja, minimum width=34mm, right=of a] (b) {¿Se recuperó\\en el top-$k$?};
+  \node[caja, minimum width=34mm, right=of b] (c) {¿El LLM lo usó\\correctamente?};
+  \node[cajaN, below=of a, minimum width=34mm] (fa) {Ingesta / parsing /\\chunking};
+  \node[cajaN, below=of b, minimum width=34mm] (fb) {Embeddings, híbrida,\\re-ranking, consulta};
+  \node[cajaN, below=of c, minimum width=34mm] (fc) {Prompt, orden, ruido,\\modelo generador};
+  \draw[flecha] (a) -- node[above]{sí} (b);
+  \draw[flecha] (b) -- node[above]{sí} (c);
+  \draw[flecha, rojo] (a) -- node[left]{no} (fa);
+  \draw[flecha, rojo] (b) -- node[left]{no} (fb);
+  \draw[flecha, rojo] (c) -- node[left]{no} (fc);
+\end{tikzpicture}}
+\vspace{4mm}
+\begin{itemize}\small
+  \item Construya un \alert{conjunto dorado} pequeño (50–200 preguntas) con pasajes de referencia.
+  \item Mida recuperación y generación \alert{por separado} antes de ajustar todo a la vez.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Implementación mínima}
+% ===============================================================
+
+\begin{frame}[fragile]{Prototipo mínimo en Python}
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.3}{7.2}\selectfont]
+from sentence_transformers import SentenceTransformer
+import faiss, numpy as np
+
+# 1) Indexacion (offline). Los modelos E5 esperan los prefijos "query:" / "passage:"
+chunks = cargar_y_fragmentar("docs/", tam=400, traslape=60)          # list[str]
+enc = SentenceTransformer("intfloat/multilingual-e5-base")
+D = enc.encode(["passage: " + c for c in chunks], normalize_embeddings=True)
+index = faiss.IndexFlatIP(D.shape[1]); index.add(D.astype(np.float32))  # IP = coseno
+
+# 2) Recuperacion (online)
+def recuperar(pregunta, k=5):
+    q = enc.encode(["query: " + pregunta], normalize_embeddings=True)
+    _, ids = index.search(q.astype(np.float32), k)
+    return [chunks[i] for i in ids[0]]
+
+# 3) Aumento + generacion
+def rag(pregunta, llm, k=5):
+    pasajes = recuperar(pregunta, k)
+    ctx = "\n".join(f"[{i+1}] {p}" for i, p in enumerate(pasajes))
+    prompt = ("Responde solo con base en el contexto; si no esta, dilo. Cita como [n].\n\n"
+              f"Contexto:\n{ctx}\n\nPregunta: {pregunta}\nRespuesta:")
+    return llm(prompt), pasajes          # devolver evidencia para auditar
+\end{lstlisting}
+\footnotesize Extensiones: BM25 + RRF, cross-encoder (top-50 $\rightarrow$ top-5), conjunto dorado con Recall@$k$ y fidelidad.
+\end{frame}
+
+% ===============================================================
+\section{Buenas prácticas y actividades}
+% ===============================================================
+
+\begin{frame}{Modos de falla y buenas prácticas}
+\begin{columns}[T]
+\column{0.48\textwidth}
+\textcolor{rojo}{\textbf{Modos de falla frecuentes}}
+\begin{itemize}\footnotesize
+  \item \textbf{Parsing deficiente}: tablas rotas, PDF escaneados.
+  \item \textbf{Fragmentos huérfanos}: “como se mencionó arriba…”.
+  \item \textbf{Desajuste de dominio o idioma} en los embeddings.
+  \item \textbf{Documentos obsoletos o contradictorios}.
+  \item \textbf{Ruido}: pasajes casi relevantes que distraen.
+  \item \textbf{Ignorar el contexto} en favor del conocimiento paramétrico.
+  \item \textbf{\emph{Prompt injection} indirecta} desde documentos.
+  \item \textbf{Fugas}: recuperar documentos sin permiso.
+\end{itemize}
+\column{0.48\textwidth}
+\textcolor{verde}{\textbf{Lista de verificación}}
+\begin{enumerate}\footnotesize
+  \item Empezar simple: \alert{BM25 + denso + RRF + re-ranker}.
+  \item Invertir en \alert{ingesta y chunking}.
+  \item Guardar \alert{metadatos} (fuente, fecha, permisos).
+  \item Control de acceso \alert{en la recuperación}.
+  \item Pedir \alert{citas} y permitir la \alert{abstención}.
+  \item \alert{Conjunto dorado} y pruebas de regresión.
+  \item Registrar consultas, pasajes y respuestas.
+  \item Cuidar latencia y costo: caché, $k$ pequeño.
+\end{enumerate}
+\end{columns}
+\end{frame}
+
+
+\begin{frame}{Preguntas para discusión}
+\begin{enumerate}\small
+  \item En la formulación de Lewis et al., ¿por qué el índice $\mathrm{Enc}_D$ se mantiene congelado durante el entrenamiento? ¿Qué problema práctico evita?
+  \item ¿En qué tipo de consultas esperaría que BM25 supere a un recuperador denso? Dé ejemplos concretos de su dominio.
+  \item Si el Recall@5 es 0.95 pero la exactitud final es 0.60, ¿dónde investigaría primero?
+  \item ¿Por qué HyDE puede funcionar aun cuando el documento hipotético contiene errores factuales?
+  \item ¿Cuándo preferiría meter todo el corpus en un contexto largo en lugar de usar RAG?
+  \item Diseñe un ataque de \emph{prompt injection} indirecta contra un RAG corporativo y proponga dos defensas.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Proyecto práctico}
+\begin{block}{Construir y evaluar un RAG sobre un corpus propio}
+\small
+\begin{enumerate}
+  \item Elija un corpus de 50–500 documentos (artículos, reglamentos, notas de curso).
+  \item Cree un conjunto dorado de $\geq 50$ preguntas con su pasaje de referencia.
+  \item Implemente tres configuraciones:\\
+  \quad (a) BM25, \quad (b) denso, \quad (c) híbrido + re-ranker.
+  \item Reporte Recall@$\{1,5,10\}$, MRR, fidelidad y exactitud de la respuesta.
+  \item Ablación: tamaño de fragmento (128 / 256 / 512) y $k$ (1 / 3 / 5 / 10).
+  \item Análisis cualitativo de 10 errores clasificados con el diagrama de diagnóstico.
+\end{enumerate}
+\end{block}
+\small \textbf{Entregables:} código reproducible, tabla de resultados y reporte de 4 páginas.
+\end{frame}
+
+\begin{frame}{Resumen}
+\begin{itemize}
+  \item RAG separa \alert{conocimiento} (índice editable) de \alert{capacidad lingüística} (LLM).
+  \item Formalmente: el documento es una variable latente que se marginaliza; en la práctica, se concatena en el prompt.
+  \item La calidad depende sobre todo de \alert{ingesta, chunking y recuperación}; el LLM no puede usar lo que no se recuperó.
+  \item Híbrida + re-ranking es una línea base fuerte; las variantes avanzadas atacan fallas específicas.
+  \item Evalúe \alert{por componentes}, con un conjunto dorado, y cuide seguridad y permisos.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[allowframebreaks]{Referencias}
+\scriptsize
+\begin{itemize}
+  \item Lewis, P.\ et al.\ (2020). \emph{Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks}. NeurIPS.
+  \item Chen, D.\ et al.\ (2017). \emph{Reading Wikipedia to Answer Open-Domain Questions}. ACL.
+  \item Guu, K.\ et al.\ (2020). \emph{REALM: Retrieval-Augmented Language Model Pre-Training}. ICML.
+  \item Karpukhin, V.\ et al.\ (2020). \emph{Dense Passage Retrieval for Open-Domain Question Answering}. EMNLP.
+  \item Izacard, G.\ \& Grave, E.\ (2021). \emph{Leveraging Passage Retrieval with Generative Models for Open Domain QA} (FiD). EACL.
+  \item Borgeaud, S.\ et al.\ (2022). \emph{Improving Language Models by Retrieving from Trillions of Tokens} (RETRO). ICML.
+  \item Robertson, S.\ \& Zaragoza, H.\ (2009). \emph{The Probabilistic Relevance Framework: BM25 and Beyond}. FnTIR.
+  \item Cormack, G.\ et al.\ (2009). \emph{Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods}. SIGIR.
+  \item Khattab, O.\ \& Zaharia, M.\ (2020). \emph{ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT}. SIGIR.
+  \item Malkov, Y.\ \& Yashunin, D.\ (2018). \emph{Efficient and Robust Approximate Nearest Neighbor Search Using HNSW Graphs}. IEEE TPAMI.
+  \item Johnson, J., Douze, M.\ \& Jégou, H.\ (2019). \emph{Billion-Scale Similarity Search with GPUs} (FAISS). IEEE Trans.\ Big Data.
+  \item Gao, L.\ et al.\ (2023). \emph{Precise Zero-Shot Dense Retrieval without Relevance Labels} (HyDE). ACL.
+  \item Liu, N.\ F.\ et al.\ (2024). \emph{Lost in the Middle: How Language Models Use Long Contexts}. TACL.
+  \item Asai, A.\ et al.\ (2024). \emph{Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection}. ICLR.
+  \item Yan, S.-Q.\ et al.\ (2024). \emph{Corrective Retrieval Augmented Generation}. arXiv:2401.15884.
+  \item Edge, D.\ et al.\ (2024). \emph{From Local to Global: A Graph RAG Approach to Query-Focused Summarization}. arXiv:2404.16130.
+  \item Es, S.\ et al.\ (2024). \emph{RAGAS: Automated Evaluation of Retrieval Augmented Generation}. EACL (demos).
+  \item Faysse, M.\ et al.\ (2025). \emph{ColPali: Efficient Document Retrieval with Vision Language Models}. ICLR.
+  \item Gao, Y.\ et al.\ (2023). \emph{Retrieval-Augmented Generation for Large Language Models: A Survey}. arXiv:2312.10997.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[standout]
+¿Preguntas?
+\end{frame}
+
+\end{document}
